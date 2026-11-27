@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Orbit Keeper</title>
+<script src="https://game-cdn.poki.com/scripts/v2/poki-sdk.js"></script>
+<style>
+/* Full-bleed canvas; HUD, overlay and touch pads float over it. No external fonts or assets. */
+:root {
+  --void: #0b0e1a;
+  --ink: #e9e4d6;
+  --dim: #8a8ea6;
+  --ring: #2a3050;
+  --ship: #ffb347;
+  --hazard: #ff5d73;
+  --spark: #7ef0d2;
+  --display: "Trebuchet MS", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+html, body {
+  height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none;
+  background: var(--void); color: var(--ink); font-family: var(--mono);
+  user-select: none; -webkit-user-select: none; touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+[hidden] { display: none !important; }
+#stage { position: fixed; inset: 0; }
+canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.hud {
+  position: absolute; top: 0; left: 0; right: 0; display: flex; justify-content: space-between; align-items: center;
+  padding: calc(env(safe-area-inset-top, 0px) + 8px) max(12px, env(safe-area-inset-right, 0px)) 0 max(12px, env(safe-area-inset-left, 0px));
+  pointer-events: none; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--dim);
+}
+.stats { display: flex; gap: 16px; }
+.stats b { color: var(--ink); font-weight: 600; margin-left: 5px; }
+.icons { display: flex; gap: 8px; pointer-events: auto; }
+.icon {
+  width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--ring); background: rgba(11,14,26,.6);
+  color: var(--ink); font: 600 15px var(--display); cursor: pointer; display: grid; place-items: center; padding: 0;
+}
+#overlay {
+  position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px;
+  text-align: center; background: rgba(11,14,26,.62); padding: 16px;
+}
+#overlay h1 { font: 700 clamp(26px, 6vmin, 46px) var(--display); letter-spacing: .1em; text-transform: uppercase; margin: 0; }
+#overlay p { margin: 0; color: var(--dim); font-size: 13px; line-height: 1.6; max-width: 36ch; }
+#overlay p b { color: var(--ink); }
+.hint { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+.chip { border: 1px solid var(--ring); border-radius: 8px; padding: 6px 10px; font-size: 13px; color: var(--ink); }
+.chip i { font-style: normal; color: var(--ship); margin-right: 6px; }
+.btns { display: grid; gap: 10px; justify-items: center; margin-top: 4px; }
+.btn { border: 0; border-radius: 999px; cursor: pointer; font: 700 16px var(--display); letter-spacing: .12em; text-transform: uppercase; }
+#primary { background: var(--ship); color: var(--void); padding: 14px 36px; min-width: 200px; }
+#reward { background: transparent; color: var(--ink); border: 1px solid var(--dim); padding: 10px 22px; font-size: 13px; min-width: 160px; }
+.btn:focus-visible, .icon:focus-visible, .pad:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.pads { position: absolute; left: 0; right: 0; bottom: 0; display: none; justify-content: space-between;
+  padding: 0 max(16px, env(safe-area-inset-right, 0px)) calc(env(safe-area-inset-bottom, 0px) + 16px) max(16px, env(safe-area-inset-left, 0px));
+  pointer-events: none; }
+.pad {
+  pointer-events: auto; width: 84px; height: 84px; border-radius: 50%; border: 1px solid var(--ring);
+  background: rgba(42,48,80,.35); color: var(--ink); font: 700 12px var(--display); letter-spacing: .08em; text-transform: uppercase;
+  display: grid; place-content: center; gap: 2px; padding: 0;
+}
+.pad span { font-size: 22px; color: var(--ship); }
+.pad:active { background: rgba(42,48,80,.8); }
+body.touch .pads { display: flex; }
+body.touch .kb, body:not(.touch) .tc { display: none; }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="c"></canvas>
+  <div class="hud">
+    <div class="stats"><span>SCORE<b id="score">0</b></span><span>BEST<b id="best">0</b></span></div>
+    <div class="icons">
+      <button class="icon" id="mute" type="button" aria-label="Sound on or off">♪</button>
+      <button class="icon" id="pauseBtn" type="button" aria-label="Pause">II</button>
+    </div>
+  </div>
+  <div class="pads">
+    <button class="pad" id="padIn" type="button"><span>▼</span>Down</button>
+    <button class="pad" id="padOut" type="button"><span>▲</span>Up</button>
+  </div>
+  <div id="overlay">
+    <h1 id="ovTitle">Orbit Keeper</h1>
+    <p id="ovText">Hop between orbits. Dodge <b style="color:var(--hazard)">debris</b>, grab <b style="color:var(--spark)">energy</b>.</p>
+    <div class="hint" id="hint">
+      <span class="chip kb"><i>↑ →</i>orbit up</span>
+      <span class="chip kb"><i>↓ ←</i>orbit down</span>
+      <span class="chip kb"><i>Esc</i>pause</span>
+      <span class="chip tc"><i>▲</i>orbit up</span>
+      <span class="chip tc"><i>▼</i>orbit down</span>
+    </div>
+    <div class="btns">
+      <button class="btn" id="primary" type="button">Play</button>
+      <button class="btn" id="reward" type="button" hidden>🎬 Revive</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {
+  // ---------- Poki SDK wrapper (game keeps working if the SDK is blocked) ----------
+  const SDK = window.PokiSDK || null;
+  let inGameplay = false;
+  const poki = {
+    init() {
+      if (!SDK) return Promise.resolve();
+      return SDK.init().catch(() => {}).then(() => { if (SDK.gameLoadingFinished) SDK.gameLoadingFinished(); });
+    },
+    start() { if (SDK && !inGameplay) { inGameplay = true; SDK.gameplayStart(); } },
+    stop() { if (SDK && inGameplay) { inGameplay = false; SDK.gameplayStop(); } },
+    commercial() {
+      if (!SDK) return Promise.resolve();
+      setAdMute(true);
+      return SDK.commercialBreak(() => setAdMute(true)).catch(() => {}).then(() => setAdMute(false));
+    },
+    rewarded() {
+      if (!SDK) return Promise.resolve(false);
+      setAdMute(true);
+      return SDK.rewardedBreak(() => setAdMute(true)).then(ok => !!ok).catch(() => false).then(ok => { setAdMute(false); return ok; });
+    },
+  };
+
+  // ---------- Setup ----------
+  const $ = id => document.getElementById(id);
+  const cv = $('c'), ctx = cv.getContext('2d');
+  const C = { void: '#0b0e1a', ring: '#2a3050', ship: '#ffb347', hazard: '#ff5d73', spark: '#7ef0d2', ink: '#e9e4d6', dim: '#8a8ea6' };
+  const ALT = ['LOW', 'MID', 'HIGH'];
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const isTouch = (navigator.maxTouchPoints || 0) > 0 || matchMedia('(pointer: coarse)').matches;
+  if (isTouch) document.body.classList.add('touch');
+
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+  };
+
+  let W = 0, H = 0, cx = 0, cy = 0, radii = [0, 0, 0], planetR = 0;
+  function resize() {
+    const r = $('stage').getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    W = r.width; H = r.height;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const top = 44;                                   // room for the HUD
+    const bottom = isTouch && H > W ? 110 : 0;        // room for pads in portrait
+    cx = W / 2; cy = top + (H - top - bottom) / 2;
+    const m = Math.max(40, Math.min(W / 2 - 14, (H - top - bottom) / 2 - 8));
+    planetR = m * 0.28;
+    radii = [m * 0.5, m * 0.75, m * 0.98];
+  }
+  addEventListener('resize', resize);
+  resize();
+
+  let best = +store.get('orbitKeeperBest') || 0;
+  $('best').textContent = best;
+
+  // ---------- Audio (WebAudio, no files) ----------
+  let ac = null, master = null, muted = store.get('orbitKeeperMuted') === '1', adMute = false;
+  function ensureAudio() {
+    if (!ac) {
+      try {
+        ac = new (window.AudioContext || window.webkitAudioContext)();
+        master = ac.createGain(); master.connect(ac.destination); applyGain();
+      } catch (e) { ac = null; }
+    }
+    if (ac && ac.state === 'suspended') ac.resume().catch(() => {});
+  }
+  function applyGain() { if (master) master.gain.value = (muted || adMute) ? 0 : 0.6; $('mute').style.opacity = muted ? 0.4 : 1; }
+  function setAdMute(v) { adMute = v; applyGain(); }
+  function tone(freq, dur, type = 'sine', vol = 0.2, slide = 1, delay = 0) {
+    if (!ac || muted || adMute) return;
+    const t = ac.currentTime + delay, o = ac.createOscillator(), g = ac.createGain();
+    o.type = type; o.frequency.setValueAtTime(freq, t);
+    if (slide !== 1) o.frequency.exponentialRampToValueAtTime(freq * slide, t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.02);
+  }
+  const sfx = {
+    up: () => tone(420, 0.12, 'triangle', 0.18, 1.6),
+    down: () => tone(420, 0.12, 'triangle', 0.18, 0.6),
+    cell: () => { tone(880, 0.09, 'sine', 0.2); tone(1320, 0.14, 'sine', 0.2, 1, 0.07); },
+    crash: () => { tone(160, 0.6, 'sawtooth', 0.28, 0.25); tone(90, 0.7, 'square', 0.12, 0.5); },
+    revive: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.16, 'triangle', 0.18, 1, i * 0.08)),
+  };
+  applyGain();
+
+  // ---------- Game state ----------
+  const stars = Array.from({ length: 140 }, () => ({ x: Math.random(), y: Math.random(), s: Math.random() * 1.3 + 0.2, t: Math.random() * 6 }));
+  let state = 'title', busy = false, S;
+  function reset() {
+    S = { a: -Math.PI / 2, ring: 1, r: radii[1], w: 1.1, t: 0, score: 0, cells: 0, inv: 0, revived: false,
+          debris: [], sparks: [], bits: [], spawnD: 1.2, spawnS: 2, shake: 0, trail: [] };
+  }
+  reset();
+
+  const pos = (a, r) => [cx + Math.cos(a) * r, cy + Math.sin(a) * r];
+  const shipSize = () => Math.max(7, Math.min(W, H) * 0.018);
+
+  function hop(dir) {
+    if (state !== 'playing' || busy) return;
+    const n = Math.max(0, Math.min(2, S.ring + dir));
+    if (n !== S.ring) { S.ring = n; burst(...pos(S.a, S.r), C.ship, 6, 60); (dir > 0 ? sfx.up : sfx.down)(); }
+  }
+  function burst(x, y, col, n, sp) {
+    if (reduced) n = Math.ceil(n / 3);
+    for (let i = 0; i < n; i++) {
+      const a = Math.random() * Math.PI * 2, v = sp * (0.4 + Math.random());
+      S.bits.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.6 + Math.random() * 0.4, col });
+    }
+  }
+  function spawnDebris() {
+    const ring = Math.floor(Math.random() * 3);
+    const a = S.a + Math.PI * (0.8 + Math.random() * 0.4);
+    const speed = (0.35 + Math.random() * 0.45 + S.t * 0.006) * (Math.random() < 0.8 ? -1 : 1);
+    S.debris.push({ ring, a, w: speed, life: 9, size: shipSize() * (0.9 + Math.random() * 0.6), spin: Math.random() * 6,
+                    verts: Array.from({ length: 7 }, () => 0.7 + Math.random() * 0.5) });
+  }
+  function spawnSpark() { S.sparks.push({ ring: Math.floor(Math.random() * 3), a: S.a + Math.PI * (0.5 + Math.random()), life: 8 }); }
+
+  function update(dt) {
+    S.t += dt; S.inv = Math.max(0, S.inv - dt);
+    S.w = 1.1 + S.t * 0.012;
+    S.a += S.w * dt;
+    S.r += (radii[S.ring] - S.r) * Math.min(1, dt * 12);
+    S.score = Math.floor(S.t * 10) + S.cells * 50;
+
+    S.spawnD -= dt; S.spawnS -= dt;
+    if (S.spawnD <= 0) { spawnDebris(); S.spawnD = Math.max(0.45, 1.5 - S.t * 0.015) * (0.7 + Math.random() * 0.6); }
+    if (S.spawnS <= 0) { spawnSpark(); S.spawnS = 2.5 + Math.random() * 2; }
+
+    const [px, py] = pos(S.a, S.r), ss = shipSize();
+    S.trail.push([px, py]); if (S.trail.length > 18) S.trail.shift();
+
+    for (const d of S.debris) {
+      d.a += d.w * dt; d.life -= dt; d.spin += dt * 2;
+      const [dx, dy] = pos(d.a, radii[d.ring]);
+      if (!S.inv && d.life > 0.3 && Math.hypot(dx - px, dy - py) < ss * 0.8 + d.size * 0.75) return crash(px, py);
+    }
+    for (const s of S.sparks) {
+      s.life -= dt;
+      const [sx, sy] = pos(s.a, radii[s.ring]);
+      if (s.life > 0 && Math.hypot(sx - px, sy - py) < ss + 8) { s.life = -1; S.cells++; burst(sx, sy, C.spark, 14, 90); sfx.cell(); }
+    }
+    S.debris = S.debris.filter(d => d.life > 0);
+    S.sparks = S.sparks.filter(s => s.life > 0);
+    $('score').textContent = S.score;
+  }
+  function bits(dt) {
+    for (const b of S.bits) { b.x += b.vx * dt; b.y += b.vy * dt; b.vx *= 0.96; b.vy *= 0.96; b.life -= dt; }
+    S.bits = S.bits.filter(b => b.life > 0);
+    S.shake = Math.max(0, S.shake - dt * 2);
+  }
+
+  // ---------- Screens ----------
+  let primaryAction = null;
+  function showOverlay(title, text, primaryLabel, action, showReward) {
+    $('ovTitle').textContent = title;
+    $('ovText').innerHTML = text;
+    $('hint').hidden = state !== 'title' && state !== 'paused';
+    $('primary').textContent = primaryLabel;
+    primaryAction = action;
+    $('reward').hidden = !showReward;
+    $('overlay').hidden = false;
+    $('pauseBtn').hidden = true;
+  }
+  function hideOverlay() { $('overlay').hidden = true; $('pauseBtn').hidden = false; }
+
+  function begin() {               // first play: no ad, straight into gameplay
+    if (busy) return;
+    ensureAudio(); reset(); state = 'playing'; hideOverlay(); poki.start();
+  }
+  function pause() {
+    if (state !== 'playing' || busy) return;
+    state = 'paused'; poki.stop();
+    showOverlay('Paused', 'Your orbit is on hold.', 'Resume', resume, false);
+  }
+  function resume() {
+    if (state !== 'paused' || busy) return;
+    busy = true;
+    poki.commercial().then(() => {
+      busy = false; ensureAudio(); state = 'playing'; hideOverlay(); last = performance.now(); poki.start();
+    });
+  }
+  function crash(x, y) {
+    burst(x, y, C.hazard, 40, 180); burst(x, y, C.ship, 20, 120); sfx.crash();
+    S.shake = reduced ? 0 : 1;
+    state = 'over'; poki.stop();
+    if (S.score > best) { best = S.score; store.set('orbitKeeperBest', best); }
+    $('best').textContent = best;
+    const canRevive = !!SDK && !S.revived;
+    setTimeout(() => {
+      if (state !== 'over') return;
+      showOverlay('Signal lost',
+        `Held orbit for <b>${S.t.toFixed(1)} s</b> · <b style="color:var(--spark)">${S.cells}</b> energy<br>Score <b>${S.score}</b> · Best <b>${best}</b> (saved on this device)`,
+        'Play again', relaunch, canRevive);
+      $('primary').focus();
+    }, 650);
+  }
+  function relaunch() {
+    if (state !== 'over' || busy) return;
+    busy = true;
+    poki.commercial().then(() => { busy = false; begin(); });
+  }
+  function revive() {
+    if (state !== 'over' || busy || S.revived) return;
+    busy = true;
+    poki.rewarded().then(ok => {
+      busy = false;
+      if (!ok) { $('reward').hidden = true; return; }      // no reward without a watched ad
+      S.revived = true; S.debris = []; S.inv = 2.5;
+      ensureAudio(); state = 'playing'; hideOverlay(); last = performance.now();
+      burst(...pos(S.a, S.r), C.spark, 30, 140); sfx.revive();
+      poki.start();
+    });
+  }
+
+  // ---------- Render ----------
+  function draw(now) {
+    ctx.save();
+    ctx.fillStyle = C.void; ctx.fillRect(0, 0, W, H);
+    if (S.shake) ctx.translate((Math.random() - 0.5) * 12 * S.shake, (Math.random() - 0.5) * 12 * S.shake);
+    for (const s of stars) {
+      ctx.globalAlpha = 0.35 + 0.35 * Math.sin(now / 900 + s.t);
+      ctx.fillStyle = C.ink; ctx.fillRect(s.x * W, s.y * H, s.s, s.s);
+    }
+    ctx.globalAlpha = 1;
+
+    radii.forEach((r, i) => {
+      const active = state !== 'title' && i === S.ring;
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.strokeStyle = C.ring; ctx.lineWidth = active ? 2.5 : 1;
+      ctx.setLineDash(active ? [] : [3, 7]); ctx.stroke(); ctx.setLineDash([]);
+    });
+
+    const g = ctx.createRadialGradient(cx - planetR * 0.35, cy - planetR * 0.35, planetR * 0.1, cx, cy, planetR);
+    g.addColorStop(0, '#5a7bd8'); g.addColorStop(0.7, '#233a86'); g.addColorStop(1, '#141f4a');
+    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(cx, cy, planetR, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(126,240,210,.25)'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.arc(cx, cy, planetR + 4, 0, Math.PI * 2); ctx.stroke();
+
+    for (const s of S.sparks) {
+      const [x, y] = pos(s.a, radii[s.ring]), p = 1 + 0.25 * Math.sin(now / 150);
+      ctx.globalAlpha = Math.min(1, s.life);
+      ctx.fillStyle = C.spark; ctx.shadowColor = C.spark; ctx.shadowBlur = 14;
+      ctx.beginPath();
+      for (let k = 0; k < 4; k++) {
+        const a = k * Math.PI / 2 + now / 400;
+        ctx.lineTo(x + Math.cos(a) * 7 * p, y + Math.sin(a) * 7 * p);
+        ctx.lineTo(x + Math.cos(a + Math.PI / 4) * 2.5, y + Math.sin(a + Math.PI / 4) * 2.5);
+      }
+      ctx.fill(); ctx.shadowBlur = 0;
+    }
+    ctx.globalAlpha = 1;
+
+    for (const d of S.debris) {
+      const [x, y] = pos(d.a, radii[d.ring]);
+      ctx.globalAlpha = Math.max(0, Math.min(1, d.life / 0.5, (9 - d.life) / 0.5 + 0.2));
+      ctx.fillStyle = C.hazard; ctx.beginPath();
+      d.verts.forEach((v, k) => {
+        const a = d.spin + k * Math.PI * 2 / d.verts.length;
+        ctx.lineTo(x + Math.cos(a) * d.size * v, y + Math.sin(a) * d.size * v);
+      });
+      ctx.closePath(); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    if (state !== 'over') {
+      const a = state === 'title' ? now / 1400 : S.a;
+      const r = state === 'title' ? radii[1] : S.r;
+      const [x, y] = pos(a, r), ss = shipSize();
+      if (state !== 'title') S.trail.forEach(([tx, ty], i) => {
+        ctx.globalAlpha = i / S.trail.length * 0.5; ctx.fillStyle = C.ship;
+        ctx.beginPath(); ctx.arc(tx, ty, ss * 0.35 * i / S.trail.length, 0, Math.PI * 2); ctx.fill();
+      });
+      ctx.globalAlpha = S.inv && Math.floor(now / 100) % 2 ? 0.3 : 1;
+      ctx.save(); ctx.translate(x, y); ctx.rotate(a + Math.PI);
+      ctx.fillStyle = C.ship; ctx.shadowColor = C.ship; ctx.shadowBlur = 12;
+      ctx.fillRect(-ss * 0.45, -ss * 0.45, ss * 0.9, ss * 0.9);
+      ctx.shadowBlur = 0; ctx.fillStyle = C.ink;
+      ctx.fillRect(-ss * 1.4, -ss * 0.18, ss * 0.8, ss * 0.36);
+      ctx.fillRect(ss * 0.6, -ss * 0.18, ss * 0.8, ss * 0.36);
+      ctx.restore();
+    }
+    for (const b of S.bits) { ctx.globalAlpha = Math.max(0, b.life); ctx.fillStyle = b.col; ctx.fillRect(b.x, b.y, 2.5, 2.5); }
+    ctx.restore();
+  }
+
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (state === 'playing' && !busy) update(dt);
+    bits(dt);
+    draw(now);
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- Input ----------
+  const UP = ['ArrowUp', 'ArrowRight', 'KeyW', 'KeyD'], DOWN = ['ArrowDown', 'ArrowLeft', 'KeyS', 'KeyA'];
+  addEventListener('keydown', e => {
+    const c = e.code;
+    if (UP.includes(c) || DOWN.includes(c) || c === 'Space') e.preventDefault();   // never scroll the parent page
+    if (busy || e.repeat) return;
+    if (c === 'KeyM') { muted = !muted; store.set('orbitKeeperMuted', muted ? '1' : '0'); applyGain(); return; }
+    if (state === 'title') { if (UP.includes(c) || DOWN.includes(c) || c === 'Space' || c === 'Enter') { e.preventDefault(); begin(); } return; }
+    if (state === 'playing') {
+      if (UP.includes(c)) hop(1);
+      else if (DOWN.includes(c)) hop(-1);
+      else if (c === 'Escape' || c === 'Space' || c === 'KeyP') pause();
+      return;
+    }
+    if (state === 'paused' && (c === 'Escape' || c === 'Space' || c === 'KeyP' || c === 'Enter')) { e.preventDefault(); resume(); return; }
+    if (state === 'over' && $('overlay').hidden === false && (c === 'Space' || c === 'Enter')) { e.preventDefault(); relaunch(); }
+  });
+  $('overlay').addEventListener('pointerdown', e => {
+    if (state === 'title' && e.target.id !== 'primary') begin();
+  });
+  cv.addEventListener('pointerdown', e => {
+    if (state === 'title') return begin();
+    if (state !== 'playing') return;
+    const r = cv.getBoundingClientRect();
+    hop(Math.hypot(e.clientX - r.left - cx, e.clientY - r.top - cy) > S.r ? 1 : -1);
+  });
+  $('padOut').addEventListener('pointerdown', e => { e.preventDefault(); hop(1); });
+  $('padIn').addEventListener('pointerdown', e => { e.preventDefault(); hop(-1); });
+  $('primary').addEventListener('click', () => (state === 'title' ? begin() : primaryAction && primaryAction()));
+  $('reward').addEventListener('click', revive);
+  $('pauseBtn').addEventListener('click', pause);
+  $('mute').addEventListener('click', () => { muted = !muted; store.set('orbitKeeperMuted', muted ? '1' : '0'); ensureAudio(); applyGain(); });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+  addEventListener('blur', pause);
+  addEventListener('wheel', e => e.preventDefault(), { passive: false });
+  addEventListener('touchmove', e => e.preventDefault(), { passive: false });
+  addEventListener('contextmenu', e => e.preventDefault());
+
+  $('pauseBtn').hidden = true;
+  poki.init().then(() => requestAnimationFrame(frame));
+})();
+</script>
+</body>
+</html>
